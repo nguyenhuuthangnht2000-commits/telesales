@@ -23,7 +23,14 @@ class TokenManager private constructor(private val secureStore: SecureSessionSto
             TokenManager(SecureSessionStore(context.applicationContext, cipher))
     }
 
-    fun saveSession(session: UserSession) = secureStore.save(session)
+    private val activeOwner = kotlinx.coroutines.flow.MutableStateFlow(getUserId())
+    val ownerChanges: kotlinx.coroutines.flow.StateFlow<Int> = activeOwner
+
+    @Synchronized
+    fun saveSession(session: UserSession) {
+        secureStore.save(session)
+        activeOwner.value = session.userId
+    }
 
     fun getToken(): String? = getSession()?.token
 
@@ -41,5 +48,17 @@ class TokenManager private constructor(private val secureStore: SecureSessionSto
 
     fun isMonitoringEnabled(): Boolean = secureStore.isMonitoringEnabled()
 
-    fun clearSession() = secureStore.clear()
+    @Synchronized
+    fun clearIfCurrent(session: UserSession): Boolean {
+        val current = getSession() ?: return false
+        if (current.userId != session.userId || current.token != session.token) return false
+        clearSession()
+        return true
+    }
+
+    @Synchronized
+    fun clearSession() {
+        secureStore.clear()
+        activeOwner.value = -1
+    }
 }

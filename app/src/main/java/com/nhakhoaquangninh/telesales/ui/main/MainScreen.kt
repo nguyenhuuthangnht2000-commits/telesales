@@ -1,5 +1,6 @@
 package com.nhakhoaquangninh.telesales.ui.main
 
+import com.nhakhoaquangninh.telesales.data.local.SyncStatusManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -99,11 +100,81 @@ fun MainScreen(
     onRequestLocationSetup: () -> Unit,
     modifier: Modifier = Modifier,
     onLogout: () -> Unit = {},
+    reviewRequested: Boolean = false,
+    onReviewOpened: () -> Unit = {},
     viewModel: MainScreenViewModel = viewModel()
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val audioFiles by viewModel.audioFiles.collectAsStateWithLifecycle()
+    val records by viewModel.callRecords.collectAsStateWithLifecycle()
+    val reviewRecords = remember(records, audioFiles) {
+        val visibleRecordIds = audioFiles.mapTo(hashSetOf()) { it.recordId }
+        records.filter { record ->
+            record.isAnswered && (record.status == "NEEDS_REVIEW" ||
+                (record.status == "FAILED" &&
+                    ((record.recordingUri.isNullOrBlank() && record.failureReason == "upload_rejected") ||
+                        (record.recordingDecisionSource == SyncStatusManager.USER_SELECTED && record.id !in visibleRecordIds))))
+        }
+    }
+    var showReview by rememberSaveable { mutableStateOf(false) }
+    var reviewId by remember { mutableStateOf<String?>(null) }
+    var choices by remember { mutableStateOf(emptyList<com.nhakhoaquangninh.telesales.domain.model.RecordingCandidate>()) }
+    fun recover(id: String, uri: String?) {
+        viewModel.recoverRecording(context, id, uri, onChoices = {
+            reviewId = id
+            choices = it
+        }, onMessage = {
+            showReview = false
+            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+        })
+    }
+    if (showReview) {
+        AlertDialog(
+            onDismissRequest = { showReview = false },
+            title = { Text(stringResource(if (reviewId == null) R.string.review_calls else R.string.review_choose_file)) },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn {
+                    if (reviewId == null) {
+                        if (reviewRecords.isEmpty()) item { Text(stringResource(R.string.review_queue_empty)) }
+                        items(reviewRecords.size) { index ->
+                            val record = reviewRecords[index]
+                            androidx.compose.material3.TextButton(onClick = { recover(record.id, null) }) {
+                                val phone = if (record.callType == "incoming") record.phoneNumberFrom else record.phoneNumberTo
+                                val reason = stringResource(when (record.failureReason) {
+                                    com.nhakhoaquangninh.telesales.data.local.SyncStatusManager.SELECTION_REQUIRED -> R.string.review_select_again
+                                    "AMBIGUOUS_MATCH" -> R.string.review_multiple_files
+                                    "recording_too_large" -> R.string.review_recording_too_large
+                                    else -> R.string.review_missing_file
+                                })
+                                Text(stringResource(R.string.review_call_label, record.callAtFormatted.orEmpty(), phone.orEmpty(), reason))
+                            }
+                        }
+                    } else {
+                        items(choices.size) { index ->
+                            val file = choices[index]
+                            androidx.compose.material3.TextButton(onClick = { reviewId?.let { recover(it, file.uri) } }) {
+                                val record = reviewRecords.firstOrNull { it.id == reviewId }
+                                val phone = if (record?.callType == "incoming") record.phoneNumberFrom else record?.phoneNumberTo
+                                val matches = com.nhakhoaquangninh.telesales.domain.model.RecordingMatchPolicy
+                                    .filenameMatchesPhone(file.displayName, phone)
+                                val name = if (matches) stringResource(R.string.review_phone_match, file.displayName) else file.displayName
+                                val modified = remember(file.modifiedAtMillis) {
+                                    java.text.DateFormat.getDateTimeInstance().format(java.util.Date(file.modifiedAtMillis))
+                                }
+                                Text(stringResource(R.string.review_file_details, name, file.relativePath.orEmpty(),
+                                    modified, android.text.format.DateUtils.formatElapsedTime((file.durationMillis ?: 0L) / 1000),
+                                    file.uri.substringAfterLast('/')))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { showReview = false }) {
+                Text(stringResource(android.R.string.cancel))
+            } }
+        )
+    }
     val failedCallEvents by viewModel.failedCallEvents.collectAsStateWithLifecycle()
 
     val requestStopServiceOtpState by viewModel.requestStopServiceOtpState.collectAsStateWithLifecycle()
@@ -116,7 +187,18 @@ fun MainScreen(
     val stopServiceFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(reviewRequested) {
+        if (reviewRequested) {
+            selectedTab = 1
+            reviewId = null
+            choices = emptyList()
+            showReview = true
+            com.nhakhoaquangninh.telesales.core.FileLogger.logLocal(context, "REVIEW_NOTIFICATION", "action=open_list source=notification")
+            viewModel.loadFiles(context)
+            onReviewOpened()
+        }
+    }
     val session = remember { TokenManager.getInstance(context).getSession() }
     val careTypeOptions = remember(session) { session?.careTypeOptions ?: emptyList() }
     val selectedCareType by viewModel.selectedCareType.collectAsStateWithLifecycle()
@@ -254,7 +336,10 @@ fun MainScreen(
 
     LaunchedEffect(onLogout) {
         com.nhakhoaquangninh.telesales.UnauthorizedEventBus.events.collect {
-            onLogout()
+            if (com.nhakhoaquangninh.telesales.data.local.TokenManager
+                    .getInstance(context.applicationContext).getSession() == null) {
+                onLogout()
+            }
         }
     }
 
@@ -482,20 +567,29 @@ fun MainScreen(
                         }
 
                         1 -> {
-                            HistoryScreenContent(
-                                audioFiles = audioFiles,
-                                failedCallEvents = failedCallEvents,
-                                currentlyPlayingPath = currentlyPlayingPath,
-                                onPlayClick = { filePath -> playOrStop(filePath) },
-                                onSyncClick = { item ->
-                                    viewModel.syncFiles(context, listOf(item)) { msg, _ ->
-                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                    }
-                                },
-                                onDeleteFailedCall = { eventId ->
-                                    viewModel.deleteFailedCallEvent(context, eventId)
+                            Column {
+                                if (reviewRecords.isNotEmpty()) {
+                                    androidx.compose.material3.TextButton(onClick = {
+                                        reviewId = null
+                                        choices = emptyList()
+                                        showReview = true
+                                    }) { Text(stringResource(R.string.review_calls_count, reviewRecords.size)) }
                                 }
-                            )
+                                HistoryScreenContent(
+                                    audioFiles = audioFiles,
+                                    failedCallEvents = failedCallEvents,
+                                    currentlyPlayingPath = currentlyPlayingPath,
+                                    onPlayClick = { filePath -> playOrStop(filePath) },
+                                    onSyncClick = { item ->
+                                        viewModel.syncFiles(context, listOf(item)) { msg, _ ->
+                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        }
+                                    },
+                                    onDeleteFailedCall = { eventId ->
+                                        viewModel.deleteFailedCallEvent(context, eventId)
+                                    }
+                                )
+                            }
                         }
 
                         2 -> {

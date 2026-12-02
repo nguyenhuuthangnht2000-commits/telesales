@@ -106,7 +106,7 @@ class CallEventCoordinator(
         com.nhakhoaquangninh.telesales.core.FileLogger.log(
             appContext,
             "CALL_COORDINATOR",
-            "Kết thúc xử lý cuộc gọi (SĐT: ${com.nhakhoaquangninh.telesales.core.FileLogger.maskPhone(otherPhoneNumberNormalized)}, Chiều: ${if (snapshot.incoming) "ĐẾN" else "ĐI"}, Thời lượng CallLog: ${callLog?.durationSeconds ?: 0}s, Match: $match) -> Quyết định: $decision"
+            "Kết thúc xử lý cuộc gọi (SĐT: ${com.nhakhoaquangninh.telesales.core.FileLogger.maskPhone(otherPhoneNumberNormalized)}, Chiều: ${if (snapshot.incoming) "ĐẾN" else "ĐI"}, Thời lượng CallLog: ${callLog?.durationSeconds ?: 0}s, Match: ${match?.javaClass?.simpleName}) -> Quyết định: ${decision.javaClass.simpleName}"
         )
 
         when (decision) {
@@ -136,8 +136,7 @@ class CallEventCoordinator(
                     careType = currentCareType
                 ).copy(latitude = snapshot.latitude, longitude = snapshot.longitude)
                 com.nhakhoaquangninh.telesales.core.FileLogger.logLocal(appContext, "API_LOG", "location_link session_id=${snapshot.sessionId} call_id=${metadata.callId}")
-                uploadScheduler.enqueue(metadata)
-                notifier.notifyRecordingQueued()
+                if (uploadScheduler.enqueue(metadata, decision.recording)) notifier.notifyRecordingQueued()
             }
 
             is CallEventDecision.NeedsReview -> {
@@ -150,9 +149,10 @@ class CallEventCoordinator(
                     snapshot = snapshot,
                     callLog = callLog,
                     callType = callLog?.callType ?: if (snapshot.incoming) CallType.INCOMING else CallType.OUTGOING,
-                    failureReason = reason
+                    failureReason = reason,
+                    reviewReason = decision.reason.name
                 )
-                notifier.notifyNeedsReview()
+                notifier.notifyHistoryChanged()
             }
             CallEventDecision.RecordingNotFound,
             CallEventDecision.RetryCallLog -> {
@@ -195,12 +195,13 @@ class CallEventCoordinator(
                 delay(delayMillis.milliseconds)
             }
             val match = recordingLocator.findMatch(callLog)
+            if (match is RecordingMatchResult.NeedsReview && match.reason.name == "AMBIGUOUS_MATCH") return match
             lastResult = match
             if (match is RecordingMatchResult.Matched) {
                 com.nhakhoaquangninh.telesales.core.FileLogger.log(
                     appContext,
                     "RECORDING_LOCATOR",
-                    "Tìm thấy file ghi âm thành công ở lần thử ${index + 1}: ${match.recording.displayName} (${
+                    "Tìm thấy file ghi âm thành công ở lần thử ${index + 1} (${
                         com.nhakhoaquangninh.telesales.core.FileLogger.maskUri(
                             match.recording.uri
                         )
@@ -216,7 +217,8 @@ class CallEventCoordinator(
         snapshot: CallSessionSnapshot,
         callLog: CallLogEntry?,
         callType: CallType,
-        failureReason: FailureReason
+        failureReason: FailureReason,
+        reviewReason: String? = null
     ) {
         val eventTime = callLog?.startedAtMillis?.takeIf { it > 0L }
             ?: snapshot.startedAtMillis.takeIf { it > 0L }
@@ -247,6 +249,13 @@ class CallEventCoordinator(
         } else {
             metadata.phoneNumberTo
         }
+        val initialReview = if (isAnswered) when (reviewReason) {
+            "AMBIGUOUS_MATCH" -> reviewReason
+            "RECORDING_TOO_LARGE" -> "recording_too_large"
+            else -> null
+        } else null
+        if (initialReview != null && !com.nhakhoaquangninh.telesales.data.local.SyncStatusManager
+                .getInstance(appContext).saveInitialReview(metadata, initialReview)) return
         failedCallEvents.save(
             FailedCallEvent(
                 id = "${eventTime}_${otherPhone ?: "unknown"}_${callType.wireValue}",
@@ -265,7 +274,8 @@ class CallEventCoordinator(
         )
         notifier.notifyHistoryChanged()
         
-        // Mới: Gửi tự động lên server
+        if (initialReview != null) return
+
         com.nhakhoaquangninh.telesales.core.FileLogger.logLocal(appContext, "API_LOG", "location_link session_id=${snapshot.sessionId} call_id=${metadata.callId}")
         uploadScheduler.enqueue(metadata)
     }

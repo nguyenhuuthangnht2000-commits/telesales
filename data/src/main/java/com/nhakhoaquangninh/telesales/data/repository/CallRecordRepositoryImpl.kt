@@ -1,6 +1,7 @@
 package com.nhakhoaquangninh.telesales.data.repository
 
 import android.content.ContentResolver
+import com.nhakhoaquangninh.telesales.domain.model.RecordingMatchPolicy
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -38,22 +39,6 @@ class CallRecordRepositoryImpl(
         val attemptId = java.util.UUID.randomUUID().toString()
         val trace = "call_id=${metadata.callId} attempt_id=$attemptId"
         val started = android.os.SystemClock.elapsedRealtime()
-        val token = tokenManager.getToken()
-        if (token.isNullOrEmpty()) {
-            FileLogger.logLocal(appContext, "UPLOAD_RESULT", "$trace outcome=not_sent reason=missing_token")
-            FileLogger.logNonFatalError(
-                context = appContext,
-                tag = "AUTH_ERROR",
-                message = "Token không tồn tại hoặc chưa đăng nhập. Không thể upload cuộc gọi.",
-                customKeys = mapOf("reason" to "missing_token")
-            )
-            return Resource.Error(
-                message = messageProvider.getTokenMissingMessage(),
-                source = ErrorSource.SERVER,
-                code = 401
-            )
-        }
-
         val textMediaType = "text/plain".toMediaTypeOrNull()
         val isAnsweredString = if (metadata.isAnswered) "true" else "false"
         val careTypeValue = metadata.careType ?: tokenManager.getSelectedCareTypeValue()
@@ -86,6 +71,11 @@ class CallRecordRepositoryImpl(
             }
         }
 
+        if (metadata.isAnswered && bodyPart == null) {
+            FileLogger.logLocal(appContext, "UPLOAD_RESULT", "$trace outcome=not_sent reason=recording_missing")
+            return Resource.Error(messageProvider.getRecordingMissingMessage(), rawDetails = "recording_missing")
+        }
+
         FileLogger.log(
             appContext,
             "UPLOAD_START",
@@ -111,8 +101,29 @@ class CallRecordRepositoryImpl(
         FileLogger.logLocal(
             appContext,
             "API_LOG",
-            "location_upload call_id=${metadata.callId} latitude=${latitude.takeIf { hasLocation }} longitude=${longitude.takeIf { hasLocation }} latitude_present=${latitudePart != null} longitude_present=${longitudePart != null} location_attached=${latitudePart != null && longitudePart != null} reason=$locationReason"
+            "location_upload call_id=${metadata.callId} location_attached=${latitudePart != null && longitudePart != null} reason=$locationReason"
         )
+        val session = tokenManager.getSession()
+        if (session == null || metadata.ownerUserId <= 0 || session.userId != metadata.ownerUserId) {
+            FileLogger.logLocal(appContext, "UPLOAD_RESULT", "$trace outcome=not_sent reason=owner_session_unavailable")
+            return Resource.Error(messageProvider.getTokenMissingMessage(), rawDetails = "owner_session_unavailable")
+        }
+        val token = session.token
+        if (token.isNullOrEmpty()) {
+            FileLogger.logLocal(appContext, "UPLOAD_RESULT", "$trace outcome=not_sent reason=missing_token")
+            FileLogger.logNonFatalError(
+                context = appContext,
+                tag = "AUTH_ERROR",
+                message = "Token không tồn tại hoặc chưa đăng nhập. Không thể upload cuộc gọi.",
+                customKeys = mapOf("reason" to "missing_token")
+            )
+            return Resource.Error(
+                message = messageProvider.getTokenMissingMessage(),
+                source = ErrorSource.SERVER,
+                code = 401
+            )
+        }
+
         val response = try {
             apiService.uploadCallRecord(
                 apiKey = RetrofitClient.DEFAULT_API_KEY,
@@ -139,19 +150,18 @@ class CallRecordRepositoryImpl(
                 FileLogger.logNonFatalError(
                     context = appContext,
                     tag = "FILE_NOT_FOUND",
-                    message = "Tệp ghi âm bị mất khi đang stream upload: ${ioe.message}",
-                    customKeys = mapOf("error" to (ioe.message ?: ""))
+                    message = "$trace outcome=file_missing_during_upload",
+                    customKeys = mapOf("exception_type" to ioe.javaClass.simpleName)
                 )
                 return Resource.Error(
                     message = messageProvider.getRecordingMissingMessage(),
+                    rawDetails = "recording_missing",
                     source = ErrorSource.APP_CLIENT
                 )
             }
-            FileLogger.logException(
-                appContext,
-                "NETWORK_ERROR",
-                "Mất kết nối máy chủ khi upload (IOException): ${ioe.message}",
-                ioe
+            FileLogger.logNonFatalError(
+                appContext, "NETWORK_ERROR", "$trace outcome=connection_failed",
+                customKeys = mapOf("exception_type" to ioe.javaClass.simpleName)
             )
             return Resource.Error(
                 message = messageProvider.getConnectionFailedMessage(),
@@ -200,7 +210,9 @@ class CallRecordRepositoryImpl(
                 )
             )
             if (code == 401) {
-                tokenManager.clearSession()
+                if (!tokenManager.clearIfCurrent(session)) {
+                    return Resource.Error(messageProvider.getTokenMissingMessage(), rawDetails = "owner_session_unavailable")
+                }
                 Resource.Error(
                     message = ApiErrorParser.getServerMessageOrDefault(
                         errorBody,
@@ -252,8 +264,8 @@ class CallRecordRepositoryImpl(
                     }
                 }
             }
-            val mimeType = resolveAudioMimeType(rawMimeType, displayName) ?: return null
-            if (sizeBytes !in 1..MAX_SIZE_BYTES) return null
+            val mimeType = RecordingMatchPolicy.resolveAudioMimeType(rawMimeType, displayName) ?: return null
+            if (sizeBytes !in 1..com.nhakhoaquangninh.telesales.domain.model.RecordingMatchPolicy.MAX_RECORDING_BYTES) return null
             resolver.openAssetFileDescriptor(uri, "r")?.use { } ?: return null
             RecordingPayload(uri, displayName, mimeType, sizeBytes)
         } catch (_: SecurityException) {
@@ -265,24 +277,7 @@ class CallRecordRepositoryImpl(
         }
     }
 
-    private fun resolveAudioMimeType(rawMimeType: String?, displayName: String): String? {
-        if (rawMimeType != null && rawMimeType.startsWith("audio/", ignoreCase = true)) {
-            return rawMimeType
-        }
-        val ext = displayName.substringAfterLast('.', "").lowercase()
-        return when (ext) {
-            "m4a" -> "audio/mp4"
-            "mp3" -> "audio/mpeg"
-            "amr" -> "audio/amr"
-            "3gp", "3gpp" -> "audio/3gpp"
-            "wav" -> "audio/wav"
-            "aac" -> "audio/aac"
-            "ogg" -> "audio/ogg"
-            "flac" -> "audio/flac"
-            "opus" -> "audio/opus"
-            else -> if (rawMimeType == "application/octet-stream" || rawMimeType == null) "audio/mp4" else null
-        }
-    }
+
 
     private data class RecordingPayload(
         val uri: Uri,
@@ -308,7 +303,5 @@ class CallRecordRepositoryImpl(
         }
     }
 
-    private companion object {
-        const val MAX_SIZE_BYTES = 50L * 1024L * 1024L
-    }
+
 }

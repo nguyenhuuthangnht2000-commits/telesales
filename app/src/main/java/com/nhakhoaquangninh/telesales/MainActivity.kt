@@ -21,11 +21,13 @@ import com.nhakhoaquangninh.telesales.data.local.TokenManager
 import com.nhakhoaquangninh.telesales.theme.TelesalesAppTheme
 
 class MainActivity : BaseActivity() {
+    private var reviewRequested by mutableStateOf(false)
     private var existingPermissionsComplete by mutableStateOf(false)
     private var existingPermissionRequestInFlight = false
 
     private val requestPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissions ->
+            ServiceLocator.complianceNotifier.refreshReviewPermission()
             existingPermissionRequestInFlight = false
             existingPermissionsComplete = true
             val readPhoneStateGranted = permissions[Manifest.permission.READ_PHONE_STATE] ?: false
@@ -57,6 +59,8 @@ class MainActivity : BaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        reviewRequested = savedInstanceState?.getBoolean(ACTION_REVIEW_RECORDINGS)
+            ?: (intent.action == ACTION_REVIEW_RECORDINGS)
         existingPermissionsComplete = savedInstanceState?.getBoolean(KEY_PERMISSIONS_COMPLETE) ?: false
         existingPermissionRequestInFlight = savedInstanceState?.getBoolean(KEY_PERMISSION_REQUEST_IN_FLIGHT) ?: false
 
@@ -92,26 +96,35 @@ class MainActivity : BaseActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     LocationPermissionHost(existingPermissionsComplete) { needsSetup, onRequestSetup ->
-                        MainNavigation(needsSetup, onRequestSetup)
+                        MainNavigation(needsSetup, onRequestSetup, reviewRequested) { reviewRequested = false }
                     }
                 }
             }
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == ACTION_REVIEW_RECORDINGS) reviewRequested = true
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(ACTION_REVIEW_RECORDINGS, reviewRequested)
         outState.putBoolean(KEY_PERMISSIONS_COMPLETE, existingPermissionsComplete)
         outState.putBoolean(KEY_PERMISSION_REQUEST_IN_FLIGHT, existingPermissionRequestInFlight)
         super.onSaveInstanceState(outState)
     }
 
-    private companion object {
+    companion object {
+        const val ACTION_REVIEW_RECORDINGS = "com.nhakhoaquangninh.telesales.REVIEW_RECORDINGS"
         const val KEY_PERMISSIONS_COMPLETE = "existing_permissions_complete"
         const val KEY_PERMISSION_REQUEST_IN_FLIGHT = "existing_permission_request_in_flight"
     }
 
     override fun onResume() {
         super.onResume()
+        ServiceLocator.complianceNotifier.refreshReviewPermission()
         startTelesalesServiceIfAllowed()
     }
 

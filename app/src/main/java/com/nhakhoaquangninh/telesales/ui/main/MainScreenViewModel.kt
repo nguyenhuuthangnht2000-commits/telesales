@@ -27,7 +27,8 @@ import kotlinx.coroutines.withContext
 data class AudioItemState(
     val recording: RecordingCandidate,
     val status: SyncStatus,
-    val metadata: CallRecordMetadata? = null
+    val metadata: CallRecordMetadata? = null,
+    val recordId: String = recording.uri
 )
 
 class MainScreenViewModel : BaseViewModel() {
@@ -122,42 +123,60 @@ class MainScreenViewModel : BaseViewModel() {
         _stopServiceOtpError.value = null
     }
 
+    private var loadingHistory = false
+    private var refreshRequested = false
+
     fun loadFiles(context: Context) {
+        if (loadingHistory) {
+            refreshRequested = true
+            return
+        }
+        loadingHistory = true
         val appContext = context.applicationContext
         launchSafe(onError = { Log.e(TAG, "Không thể tải lịch sử cuộc gọi") }) {
-            ServiceLocator.init(appContext)
-            val result = withContext(Dispatchers.IO) {
-                val syncManager = SyncStatusManager.getInstance(appContext)
-                val recordings = ServiceLocator.recordingRepository.getApprovedRecordings()
-                val states = recordings.mapNotNull { recording ->
-                    var metadata = syncManager.getMetadata(recording.uri)
-                    var status = syncManager.getStatus(recording.uri)
-                    if (metadata == null) {
-                        val legacyMetadata = syncManager.getMetadata(recording.displayName)
-                        if (legacyMetadata?.recordingUri == recording.uri) {
-                            metadata = legacyMetadata
-                            status = syncManager.getStatus(recording.displayName)
-                            syncManager.setMetadata(recording.uri, status, legacyMetadata)
-                            syncManager.removeStatus(recording.displayName)
-                        }
-                    }
-                    if (metadata != null) {
-                        AudioItemState(recording, status, metadata)
-                    } else {
-                        null
-                    }
-                }
-                
-                val currentUserId = TokenManager.getInstance(appContext).getUserId()
-                val db = com.nhakhoaquangninh.telesales.data.local.room.TelesalesDatabase.getDatabase(appContext)
-                val userRecords = db.callRecordDao().getByOwner(currentUserId)
-
-                Triple(states, FailedCallEventManager.getInstance(appContext).getAll(), userRecords)
+            try {
+                do {
+                    refreshRequested = false
+                    refreshHistory(appContext)
+                } while (refreshRequested)
+            } finally {
+                loadingHistory = false
             }
-            _audioFiles.value = result.first
-            _failedCallEvents.value = result.second
-            _callRecords.value = result.third
         }
+    }
+
+    private suspend fun refreshHistory(appContext: Context) {
+        ServiceLocator.init(appContext)
+        val result = withContext(Dispatchers.IO) {
+            val syncManager = SyncStatusManager.getInstance(appContext)
+            val currentUserId = TokenManager.getInstance(appContext).getUserId()
+            val db = com.nhakhoaquangninh.telesales.data.local.room.TelesalesDatabase.getDatabase(appContext)
+            val dao = db.callRecordDao()
+            val userRecords = dao.getByOwner(currentUserId)
+
+            val recordsByUri = userRecords.groupBy { it.recordingUri ?: it.id }
+            val lookup = ServiceLocator.recordingLocator.lookupRecordings(recordsByUri.keys)
+            var changed = false
+            for (row in userRecords) {
+                val uri = row.recordingUri ?: continue
+                if (row.status == SyncStatus.FAILED.name && row.isAnswered &&
+                    row.recordingDecisionSource == SyncStatusManager.USER_SELECTED && uri in lookup.unavailableUris) {
+                    if (dao.requestMissingFileSelection(row.id, currentUserId, uri, row.uploadGeneration,
+                            row.updatedAtMillis, System.currentTimeMillis()) > 0) changed = true
+                }
+            }
+            val states = lookup.recordings.flatMap { recording ->
+                recordsByUri[recording.uri].orEmpty().mapNotNull { row ->
+                    val metadata = syncManager.metadataFrom(row) ?: return@mapNotNull null
+                    AudioItemState(recording, SyncStatus.entries.find { it.name == row.status } ?: SyncStatus.PENDING, metadata, row.id)
+                }
+            }
+            Triple(states, FailedCallEventManager.getInstance(appContext).getAll(),
+                if (changed) dao.getByOwner(currentUserId) else userRecords)
+        }
+        _audioFiles.value = result.first
+        _failedCallEvents.value = result.second
+        _callRecords.value = result.third
     }
 
     fun deleteFailedCallEvent(context: Context, eventId: String) {
@@ -168,6 +187,70 @@ class MainScreenViewModel : BaseViewModel() {
                     remove(eventId)
                     getAll()
                 }
+            }
+        }
+    }
+
+    fun recoverRecording(
+        context: Context,
+        recordId: String,
+        selectedUri: String?,
+        onChoices: (List<RecordingCandidate>) -> Unit,
+        onMessage: (String) -> Unit
+    ) {
+        val app = context.applicationContext
+        launchSafe(onError = { onMessage(it.message) }) {
+            val choices = withContext(Dispatchers.IO) {
+                val manager = SyncStatusManager.getInstance(app)
+                val metadata = manager.getMetadata(recordId, allowMissingRecording = true)
+                fun logReview(action: String, reason: String, count: Int? = null) {
+                    val fileId = selectedUri?.substringAfterLast('/')?.toLongOrNull()
+                    com.nhakhoaquangninh.telesales.core.FileLogger.logLocal(app, "MANUAL_REVIEW",
+                        "call_id=${metadata?.callId ?: "unknown"} action=$action reason=$reason " +
+                            "eligible=${count ?: "unknown"} selected_file_id=${fileId ?: "none"}")
+                }
+                if (metadata == null || metadata.ownerUserId != TokenManager.getInstance(app).getUserId() ||
+                    manager.getStatus(recordId) !in setOf(SyncStatus.FAILED, SyncStatus.NEEDS_REVIEW)
+                ) {
+                    logReview("skip", "record_or_session_changed")
+                    return@withContext emptyList<RecordingCandidate>()
+                }
+                val phone = if (metadata.callType == com.nhakhoaquangninh.telesales.domain.model.CallType.INCOMING)
+                    metadata.phoneNumberFrom else metadata.phoneNumberTo
+                val call = com.nhakhoaquangninh.telesales.call.CallLogEntry(phone, metadata.callType,
+                    metadata.startedAtMillis, metadata.durationSeconds)
+                val eligible = ServiceLocator.recordingLocator.reviewCandidates(call)
+                if (eligible.isEmpty()) {
+                    logReview("wait", "not_found", 0)
+                    return@withContext emptyList<RecordingCandidate>()
+                }
+                if (selectedUri == null && (eligible.size > 1 || manager.decisionSource(recordId) == SyncStatusManager.USER_SELECTED ||
+                        manager.getFailureReason(recordId) in setOf("AMBIGUOUS_MATCH", SyncStatusManager.SELECTION_REQUIRED))) {
+                    logReview("present_choices", "confirmation_required", eligible.size)
+                    return@withContext eligible
+                }
+                val selected = eligible.singleOrNull { it.uri == selectedUri }
+                if (selectedUri != null && selected == null) {
+                    logReview("wait", "selection_no_longer_eligible", eligible.size)
+                    return@withContext emptyList()
+                }
+                if (!ServiceLocator.uploadScheduler.resumeReview(
+                        metadata.copy(recordingUri = (selected ?: eligible.single()).uri), recordId,
+                        automaticCandidate = if (selected == null) eligible.single() else null,
+                        selectedUri = selected?.uri)) {
+                    logReview("wait", "reservation_declined", eligible.size)
+                    return@withContext emptyList()
+                }
+                logReview("enqueue_requested", if (selected != null) "user_selected" else "unique_candidate", eligible.size)
+                null
+            }
+            when {
+                choices == null -> {
+                    loadFiles(app)
+                    onMessage(app.getString(R.string.msg_upload_queued))
+                }
+                choices.isEmpty() -> onMessage(app.getString(R.string.msg_recording_needs_review))
+                else -> onChoices(choices)
             }
         }
     }
@@ -187,20 +270,26 @@ class MainScreenViewModel : BaseViewModel() {
             val currentCareType = _selectedCareType.value?.value ?: TokenManager.getInstance(appContext).getSelectedCareTypeValue()
             val scheduledCount = withContext(Dispatchers.IO) {
                 val syncManager = SyncStatusManager.getInstance(appContext)
+                val dao = com.nhakhoaquangninh.telesales.data.local.room.TelesalesDatabase
+                    .getDatabase(appContext).callRecordDao()
+                val owner = TokenManager.getInstance(appContext).getUserId()
                 files.count { item ->
-                    val enrichedMetadata = item.metadata?.copy(
-                        careType = item.metadata.careType ?: currentCareType
-                    )
-                    if (isStrongUploadCandidate(item) && enrichedMetadata != null) {
-                        ServiceLocator.uploadScheduler.enqueue(enrichedMetadata)
-                        true
-                    } else {
-                        syncManager.setMetadata(
-                            item.recording.uri,
-                            SyncStatus.NEEDS_REVIEW,
-                            enrichedMetadata ?: item.metadata
-                        )
-                        false
+                    val row = dao.getById(item.recordId) ?: return@count false
+                    if (row.ownerUserId != owner || row.recordingUri != item.recording.uri ||
+                        row.failureReason == "AMBIGUOUS_MATCH") return@count false
+                    val metadata = syncManager.metadataFrom(row) ?: return@count false
+                    val enriched = metadata.copy(careType = metadata.careType ?: currentCareType)
+                    if (!isStrongUploadCandidate(item.copy(metadata = metadata))) {
+                        dao.markInvalidBatchCandidate(row.id, owner, item.recording.uri, row.updatedAtMillis,
+                            System.currentTimeMillis())
+                        return@count false
+                    }
+                    when (row.status) {
+                        "FAILED", "NEEDS_REVIEW" -> ServiceLocator.uploadScheduler.resumeReview(
+                            enriched, row.id, automaticCandidate = item.recording)
+                        "PENDING", "RETRYABLE" -> ServiceLocator.uploadScheduler.enqueue(
+                            enriched, row.id, automaticCandidate = item.recording)
+                        else -> false
                     }
                 }
             }
@@ -216,18 +305,18 @@ class MainScreenViewModel : BaseViewModel() {
 
     private fun isStrongUploadCandidate(item: AudioItemState): Boolean {
         val metadata = item.metadata ?: return false
-        if (metadata.recordingUri != item.recording.uri || metadata.durationSeconds <= 0) {
+        if (metadata.recordingUri != item.recording.uri || metadata.durationSeconds <= 0 || metadata.startedAtMillis <= 0) {
             return false
         }
-        val endedAt = item.recording.modifiedAtMillis
         val durationMillis = metadata.durationSeconds * 1_000L
-        val match = RecordingMatchPolicy.match(
+        val match = RecordingMatchPolicy.matchAcrossWindows(
             CallRecordingWindow(
-                startedAtMillis = (endedAt - durationMillis).coerceAtLeast(0L),
-                endedAtMillis = endedAt,
+                startedAtMillis = metadata.startedAtMillis,
+                endedAtMillis = metadata.startedAtMillis + durationMillis,
                 durationSeconds = metadata.durationSeconds
             ),
-            listOf(item.recording)
+            listOf(item.recording),
+            if (metadata.callType == com.nhakhoaquangninh.telesales.domain.model.CallType.INCOMING) metadata.phoneNumberFrom else metadata.phoneNumberTo
         )
         return match is RecordingMatchResult.Matched
     }

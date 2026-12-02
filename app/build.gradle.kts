@@ -57,8 +57,8 @@ android {
         applicationId = "com.nhakhoaquangninh.telesales"
         minSdk = 28
         targetSdk = 36
-        versionCode = 16
-        versionName = "2.1.4"
+        versionCode = 17
+        versionName = "2.3"
     }
 
     flavorDimensions += "branch"

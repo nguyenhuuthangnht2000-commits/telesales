@@ -7,6 +7,6 @@ import com.nhakhoaquangninh.telesales.domain.repository.RecordingRepository
 class MediaStoreRecordingRepository(
     private val locator: RecordingLocator
 ) : RecordingRepository {
-    override suspend fun getApprovedRecordings(): List<RecordingCandidate> =
-        locator.getApprovedRecordings()
+    override suspend fun getApprovedRecordings(uris: Collection<String>?): List<RecordingCandidate> =
+        locator.getApprovedRecordings(uris)
 }

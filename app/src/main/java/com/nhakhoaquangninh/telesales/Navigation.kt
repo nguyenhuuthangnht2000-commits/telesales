@@ -13,7 +13,8 @@ import com.nhakhoaquangninh.telesales.ui.auth.OtpVerifyScreen
 import com.nhakhoaquangninh.telesales.ui.main.MainScreen
 
 @Composable
-fun MainNavigation(needsLocationSetup: Boolean, onRequestLocationSetup: () -> Unit) {
+fun MainNavigation(needsLocationSetup: Boolean, onRequestLocationSetup: () -> Unit,
+                   reviewRequested: Boolean, onReviewOpened: () -> Unit) {
     val context = LocalContext.current
     val tokenManager = TokenManager.getInstance(context)
 
@@ -52,6 +53,8 @@ fun MainNavigation(needsLocationSetup: Boolean, onRequestLocationSetup: () -> Un
                     MainScreen(
                         needsLocationSetup = needsLocationSetup,
                         onRequestLocationSetup = onRequestLocationSetup,
+                        reviewRequested = reviewRequested,
+                        onReviewOpened = onReviewOpened,
                         onLogout = {
                             val userId = tokenManager.getUserId()
                             tokenManager.clearSession()

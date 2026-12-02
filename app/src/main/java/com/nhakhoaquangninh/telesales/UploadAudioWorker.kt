@@ -13,6 +13,8 @@ import com.nhakhoaquangninh.telesales.domain.common.Resource
 import com.nhakhoaquangninh.telesales.domain.model.CallRecordMetadata
 import com.nhakhoaquangninh.telesales.domain.model.CallMetadataMapper
 import com.nhakhoaquangninh.telesales.domain.model.CallType
+import com.nhakhoaquangninh.telesales.domain.model.RecordingMatchResult
+import com.nhakhoaquangninh.telesales.domain.model.RecordingReviewReason
 import kotlinx.coroutines.CancellationException
 
 class UploadAudioWorker(
@@ -28,9 +30,22 @@ class UploadAudioWorker(
             ?: recordingUri
             ?: "call_${System.currentTimeMillis()}"
         val syncStatusManager = SyncStatusManager.getInstance(applicationContext)
+        var statusCommitted = false
         var terminalStatus = SyncStatus.FAILED
         var failureReason: String? = null
-        syncStatusManager.setStatus(recordingId, SyncStatus.UPLOADING)
+        val callId = inputData.getString(KEY_CALL_ID) ?: ""
+        val ownerUserId = inputData.getInt(KEY_OWNER_USER_ID, -1)
+        val generation = inputData.getLong(KEY_GENERATION, 0L)
+        if (ownerUserId <= 0 || com.nhakhoaquangninh.telesales.data.local.TokenManager
+                .getInstance(applicationContext).getUserId() != ownerUserId) {
+            val updated = syncStatusManager.transitionUpload(recordingId, generation, SyncStatus.PENDING)
+            logWorkResult(callId, generation, updated, SyncStatus.PENDING, "owner_unavailable")
+            return Result.failure()
+        }
+        if (!syncStatusManager.transitionUpload(recordingId, generation, SyncStatus.UPLOADING)) {
+            logWorkResult(callId, generation, false, null, "start_guard")
+            return Result.success()
+        }
 
         val callType = CallType.fromWire(inputData.getString(KEY_CALL_TYPE))
         val duration = inputData.getInt(KEY_DURATION, 0)
@@ -38,8 +53,6 @@ class UploadAudioWorker(
         val rawPhoneFrom = inputData.getString(KEY_PHONE_FROM)
         val rawPhoneTo = inputData.getString(KEY_PHONE_TO)
         
-        val callId = inputData.getString(KEY_CALL_ID) ?: ""
-        val ownerUserId = inputData.getInt(KEY_OWNER_USER_ID, -1)
         val startedAtMillis = inputData.getLong(KEY_STARTED_AT_MILLIS, -1L).takeIf { it > 0 }
             ?: parseCallAtMillis(inputData.getString(KEY_CALL_AT)) ?: System.currentTimeMillis()
 
@@ -63,21 +76,21 @@ class UploadAudioWorker(
         } else {
             queuedMetadata.phoneNumberTo
         }
-        val matchedCallLog = ServiceLocator.callLogDataSource.findCallAccount(
-            startedAtMillis = startedAtMillis,
-            otherPhoneNumber = otherPhoneForLookup,
-            callType = queuedMetadata.callType
-        )
-        val metadata = CallMetadataMapper.applyOwnPhoneNumber(
-            queuedMetadata,
-            OwnPhoneNumberResolver.resolve(
-                context = applicationContext,
-                phoneAccountId = matchedCallLog?.phoneAccountId,
-                viaNumber = matchedCallLog?.viaNumber
-            )
-        )
-
+        var metadata = queuedMetadata
         return try {
+            val matchedCallLog = ServiceLocator.callLogDataSource.findCallAccount(
+                startedAtMillis = startedAtMillis,
+                otherPhoneNumber = otherPhoneForLookup,
+                callType = queuedMetadata.callType
+            )
+            metadata = CallMetadataMapper.applyOwnPhoneNumber(
+                queuedMetadata,
+                OwnPhoneNumberResolver.resolve(
+                    context = applicationContext,
+                    phoneAccountId = matchedCallLog?.phoneAccountId,
+                    viaNumber = matchedCallLog?.viaNumber
+                )
+            )
             val appVersion = runCatching {
                 val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                     applicationContext.packageManager.getPackageInfo(applicationContext.packageName,
@@ -124,14 +137,74 @@ class UploadAudioWorker(
                 return Result.retry()
             }
 
+            var recoveredCandidate: com.nhakhoaquangninh.telesales.domain.model.RecordingCandidate? = null
             var effectiveRecordingUri = recordingUri
+            val source = syncStatusManager.decisionSource(recordingId)
+            val resolvedAmbiguity = inputData.getBoolean(KEY_RESOLVED_AMBIGUITY, false) ||
+                source in setOf("auto_resolved", "legacy_review")
             if (isAnswered) {
                 val validation = RecordingUriValidator.validate(applicationContext, effectiveRecordingUri)
+                if (validation is RecordingUriValidation.Invalid && validation.reason == "recording_too_large") {
+                    terminalStatus = SyncStatus.NEEDS_REVIEW
+                    failureReason = UploadWorkPolicy.recordingReviewReason(source, validation.reason)
+                    return Result.failure()
+                }
+                if (validation is RecordingUriValidation.Valid &&
+                    com.nhakhoaquangninh.telesales.domain.model.RecordingMatchPolicy.clearlyDifferentPhone(
+                        validation.displayName, otherPhoneForLookup)) {
+                    terminalStatus = SyncStatus.NEEDS_REVIEW
+                    failureReason = UploadWorkPolicy.recordingReviewReason(source, "AMBIGUOUS_MATCH")
+                    return Result.failure()
+                }
+                if (resolvedAmbiguity) {
+                    val call = com.nhakhoaquangninh.telesales.call.CallLogEntry(otherPhoneForLookup,
+                        metadata.callType, startedAtMillis, duration)
+                    val review = ServiceLocator.recordingLocator.reviewDecision(call)
+                    recoveredCandidate = review.recording
+                    FileLogger.logLocal(applicationContext, "UPLOAD_RECHECK",
+                        "call_id=$callId work_id=$id generation=$generation eligible=${review.eligibleCount} " +
+                            "reason=${review.reason} same_file=${recoveredCandidate != null && recoveredCandidate.uri == recordingUri}")
+                    if (recoveredCandidate == null || recoveredCandidate.uri != recordingUri) {
+                        terminalStatus = SyncStatus.NEEDS_REVIEW
+                        failureReason = if (review.reason == "recording_too_large") review.reason else "AMBIGUOUS_MATCH"
+                        return Result.failure()
+                    }
+                }
+                if (!resolvedAmbiguity && source != SyncStatusManager.USER_SELECTED && validation is RecordingUriValidation.Valid) {
+                    val call = com.nhakhoaquangninh.telesales.call.CallLogEntry(otherPhoneForLookup,
+                        metadata.callType, startedAtMillis, duration)
+                    val match = ServiceLocator.recordingLocator.findMatch(call)
+                    recoveredCandidate = (match as? RecordingMatchResult.Matched)?.recording
+                    if (recoveredCandidate == null || recoveredCandidate.uri != recordingUri) {
+                        terminalStatus = SyncStatus.NEEDS_REVIEW
+                        failureReason = when (match) {
+                            RecordingMatchResult.NotFound -> "recording_missing"
+                            is RecordingMatchResult.Matched -> "AMBIGUOUS_MATCH"
+                            is RecordingMatchResult.NeedsReview -> if (match.reason == RecordingReviewReason.RECORDING_TOO_LARGE)
+                                "recording_too_large" else match.reason.name
+                        }
+                        FileLogger.logLocal(applicationContext, "UPLOAD_RECHECK", "call_id=$callId reason=$failureReason")
+                        return Result.failure()
+                    }
+                }
                 if (validation is RecordingUriValidation.Invalid) {
+                    if (recordingUri != null && (resolvedAmbiguity || source == SyncStatusManager.USER_SELECTED)) {
+                        if (validation.reason in SyncStatusManager.missingRecordingReasons &&
+                            runAttemptCount < MAX_RECORDING_RECOVERY_RETRIES) {
+                            terminalStatus = SyncStatus.PENDING
+                            FileLogger.logLocal(applicationContext, "RECORDING_WAIT",
+                                "call_id=$callId reason=${validation.reason} action=retry_selected_uri")
+                            return Result.retry()
+                        }
+                        terminalStatus = SyncStatus.NEEDS_REVIEW
+                        failureReason = UploadWorkPolicy.recordingReviewReason(source, "AMBIGUOUS_MATCH")
+                        return Result.failure()
+                    }
                     val startedAtMillis = inputData.getLong(KEY_STARTED_AT_MILLIS, -1L).takeIf { it > 0 }
                         ?: parseCallAtMillis(metadata.callAtFormatted)
                     val otherPhone = if (metadata.callType == CallType.INCOMING) metadata.phoneNumberFrom else metadata.phoneNumberTo
 
+                    var reviewReason = validation.reason.takeIf { it in SyncStatusManager.missingRecordingReasons } ?: "recording_missing"
                     var reMatchedUri: String? = null
                     if (startedAtMillis != null && duration > 0) {
                         val callLogEntry = com.nhakhoaquangninh.telesales.call.CallLogEntry(
@@ -141,20 +214,43 @@ class UploadAudioWorker(
                             durationSeconds = duration
                         )
                         val reMatchResult = ServiceLocator.recordingLocator.findMatch(callLogEntry)
+                        if (reMatchResult is com.nhakhoaquangninh.telesales.domain.model.RecordingMatchResult.NeedsReview) {
+                            reviewReason = reMatchResult.reason.name
+                            if (reviewReason == "RECORDING_TOO_LARGE") {
+                                terminalStatus = SyncStatus.NEEDS_REVIEW
+                                failureReason = "recording_too_large"
+                                return Result.failure()
+                            }
+                            if (reviewReason == "AMBIGUOUS_MATCH") {
+                                terminalStatus = SyncStatus.NEEDS_REVIEW
+                                failureReason = reviewReason
+                                ServiceLocator.complianceNotifier.notifyHistoryChanged()
+                                return Result.failure()
+                            }
+                        }
                         if (reMatchResult is com.nhakhoaquangninh.telesales.domain.model.RecordingMatchResult.Matched) {
                             val newCandidate = reMatchResult.recording
                             val reValidation = RecordingUriValidator.validate(applicationContext, newCandidate.uri)
+                            if (reValidation is RecordingUriValidation.Invalid) {
+                                reviewReason = reValidation.reason
+                                if (reviewReason == "recording_too_large") {
+                                    terminalStatus = SyncStatus.NEEDS_REVIEW
+                                    failureReason = reviewReason
+                                    return Result.failure()
+                                }
+                            }
                             if (reValidation is RecordingUriValidation.Valid) {
+                                recoveredCandidate = newCandidate
                                 effectiveRecordingUri = newCandidate.uri
                                 reMatchedUri = newCandidate.uri
                                 FileLogger.log(
                                     applicationContext,
                                     "RECORDING_RELOCATED",
-                                    "Đã tìm thấy lại file ghi âm sau khi rename/move: ${newCandidate.displayName} (${
+                                    "call_id=$callId generation=$generation file=${
                                         FileLogger.maskUri(
                                             newCandidate.uri
                                         )
-                                    })"
+                                    }"
                                 )
                             }
                         }
@@ -170,20 +266,12 @@ class UploadAudioWorker(
                                     "max_retries=$MAX_RECORDING_RECOVERY_RETRIES outcome=pending")
                             return Result.retry()
                         }
-                        // File could not be recovered on local storage.
-                        // Fallback: Upload metadata without audio file to preserve call records on CRM (Zero Data Loss)
-                        FileLogger.logNonFatalError(
-                            context = applicationContext,
-                            tag = "RECORDING_LOST_FALLBACK",
-                            message = "Không tìm thấy file ghi âm (${validation.reason}) cho cuộc gọi tới ${FileLogger.maskPhone(otherPhone)} (${duration}s). Tự động fallback upload metadata.",
-                            customKeys = mapOf(
-                                "original_uri" to FileLogger.maskUri(recordingUri),
-                                "validation_reason" to validation.reason,
-                                "phone" to FileLogger.maskPhone(otherPhone)
-                            )
-                        )
-                        effectiveRecordingUri = null
-                        ServiceLocator.complianceNotifier.notifyMissingRecording()
+                        if (callType != null && duration > 0) {
+                            terminalStatus = SyncStatus.NEEDS_REVIEW
+                            failureReason = reviewReason
+                            ServiceLocator.complianceNotifier.notifyMissingRecording()
+                            return Result.failure()
+                        }
                     }
                 }
                 if (callType == null || duration <= 0) {
@@ -212,30 +300,65 @@ class UploadAudioWorker(
             }
 
             val finalMetadata = metadata.copy(recordingUri = effectiveRecordingUri)
-            if (effectiveRecordingUri != null && effectiveRecordingUri != recordingUri) {
-                syncStatusManager.setMetadata(recordingId, SyncStatus.UPLOADING, finalMetadata)
+            if (effectiveRecordingUri != null) {
+                val reservation = syncStatusManager.reserveRecording(recordingId, finalMetadata, SyncStatus.UPLOADING,
+                    recoveredCandidate, workerGeneration = generation, resolvedAmbiguity = resolvedAmbiguity)
+                    ?: return Result.success()
+                if (reservation.conflictReason != null) {
+                    statusCommitted = true
+                    failureReason = "AMBIGUOUS_MATCH"
+                    terminalStatus = SyncStatus.NEEDS_REVIEW
+                    ServiceLocator.complianceNotifier.notifyHistoryChanged()
+                    return Result.failure()
+                }
             }
             Log.d("API_LOG", "Bắt đầu Upload File (isAnswered=$isAnswered, careType=${finalMetadata.careType}, uri=${FileLogger.maskUri(finalMetadata.recordingUri)}) - Từ: ${FileLogger.maskPhone(finalMetadata.phoneNumberFrom)} | Tới: ${FileLogger.maskPhone(finalMetadata.phoneNumberTo)} | Loại: ${finalMetadata.callType} | Thời lượng: ${finalMetadata.durationSeconds}s | Lúc: ${finalMetadata.callAtFormatted}")
             
+            if (!syncStatusManager.isUploading(recordingId, generation)) return Result.success()
             val uploadResource = ServiceLocator.uploadCallRecordUseCase(finalMetadata)
+            if (!syncStatusManager.isUploading(recordingId, generation)) return Result.success()
+            if (uploadResource is Resource.Error && uploadResource.rawDetails == "owner_session_unavailable" &&
+                uploadResource.source == com.nhakhoaquangninh.telesales.domain.common.ErrorSource.APP_CLIENT) {
+                terminalStatus = SyncStatus.PENDING
+                return Result.failure()
+            }
+            if (uploadResource is Resource.Error && uploadResource.rawDetails == "recording_missing" &&
+                uploadResource.source == com.nhakhoaquangninh.telesales.domain.common.ErrorSource.APP_CLIENT) {
+                if (runAttemptCount < MAX_RECORDING_RECOVERY_RETRIES) {
+                    terminalStatus = SyncStatus.PENDING
+                    return Result.retry()
+                }
+                terminalStatus = SyncStatus.NEEDS_REVIEW
+                failureReason = UploadWorkPolicy.recordingReviewReason(source, "recording_missing")
+                return Result.failure()
+            }
             val decision = UploadWorkPolicy.decide(uploadResource)
             terminalStatus = decision.terminalStatus
+            if (terminalStatus == SyncStatus.SYNCED) {
+                statusCommitted = syncStatusManager.transitionUpload(
+                    recordingId, generation, SyncStatus.SYNCED, requireUploading = true)
+                if (!statusCommitted) return Result.success()
+            }
             FileLogger.logLocal(applicationContext, "WORK_DECISION",
                 "call_id=$callId work_id=$id attempt=${runAttemptCount + 1} next_action=${decision.result} " +
                     "http=${(uploadResource as? Resource.Error)?.code} error_source=${(uploadResource as? Resource.Error)?.source} " +
                     "backoff=exponential base_backoff_s=15")
             when (decision.result) {
                 UploadWorkResult.SUCCESS -> {
-                    ServiceLocator.complianceNotifier.notifyUploadSuccess(metadata)
-                    
-                    if (callId.isNotBlank()) {
-                        val db = com.nhakhoaquangninh.telesales.data.local.room.TelesalesDatabase.getDatabase(applicationContext)
-                        val failedCall = db.failedCallDao().getByCallId(callId)
-                        if (failedCall != null) {
-                            db.failedCallDao().delete(failedCall.id)
+                    try {
+                        ServiceLocator.complianceNotifier.notifyUploadSuccess(metadata)
+                        if (callId.isNotBlank()) {
+                            val db = com.nhakhoaquangninh.telesales.data.local.room.TelesalesDatabase
+                                .getDatabase(applicationContext)
+                            val failedCallDao = db.failedCallDao()
+                            failedCallDao.getByCallId(callId)?.let { failedCallDao.delete(it.id) }
                         }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: RuntimeException) {
+                        FileLogger.logLocal(applicationContext, "UPLOAD_POST_SUCCESS",
+                            "call_id=$callId error=${error.javaClass.simpleName}")
                     }
-                    
                     Result.success()
                 }
                 UploadWorkResult.RETRY -> {
@@ -280,28 +403,28 @@ class UploadAudioWorker(
                 }
             }
         } catch (cancelled: CancellationException) {
-            terminalStatus = SyncStatus.PENDING
+            if (terminalStatus != SyncStatus.SYNCED) terminalStatus = SyncStatus.PENDING
             FileLogger.log(applicationContext, "WORKER_CANCELLED", "call_id=$callId work_id=$id attempt=${runAttemptCount + 1} next_action=pending cancellation_cause=unknown")
             throw cancelled
         } catch (se: SecurityException) {
             failureReason = "recording_permission_denied"
-            FileLogger.logException(applicationContext, "PERMISSION_DENIED", "Thiếu quyền truy cập file/gọi", se)
+            FileLogger.logNonFatalError(applicationContext, "PERMISSION_DENIED", "call_id=$callId work_id=$id reason=recording_permission_denied")
             ServiceLocator.complianceNotifier.notifyUploadFailed(metadata, failureReason)
             Result.failure()
         } catch (e: RuntimeException) {
+            if (terminalStatus == SyncStatus.SYNCED) {
+                FileLogger.logLocal(applicationContext, "UPLOAD_POST_SUCCESS",
+                    "call_id=$callId error=${e.javaClass.simpleName}")
+                return Result.success()
+            }
             terminalStatus = SyncStatus.PENDING
-            Log.e(TAG, "Tác vụ đồng bộ gặp lỗi tạm thời: ${e.message}", e)
-            FileLogger.logException(applicationContext, "RUNTIME_EXCEPTION", "Tác vụ đồng bộ gặp lỗi RuntimeException: ${e.message}", e)
+            FileLogger.logLocal(applicationContext, "RUNTIME_EXCEPTION",
+                "call_id=$callId work_id=$id exception=${e.javaClass.simpleName} next_action=retry")
             Result.retry()
         } finally {
-            FileLogger.logLocal(applicationContext, "WORK_RESULT",
-                "call_id=$callId work_id=$id attempt=${runAttemptCount + 1} status=$terminalStatus " +
-                    "failure_reason=${failureReason ?: "none"}")
-            if (failureReason != null) {
-                syncStatusManager.setFailure(recordingId, failureReason)
-            } else {
-                syncStatusManager.setStatus(recordingId, terminalStatus)
-            }
+            val updated = statusCommitted || syncStatusManager.transitionUpload(
+                recordingId, generation, terminalStatus, failureReason, requireUploading = true)
+            logWorkResult(callId, generation, updated, terminalStatus, failureReason)
             try {
                 FileLogger.logLocal(applicationContext, "QUEUE_SNAPSHOT",
                     "call_id=$callId owner_user_id=$ownerUserId ${syncStatusManager.diagnosticSummary(ownerUserId)}")
@@ -312,6 +435,13 @@ class UploadAudioWorker(
             intent.setPackage(applicationContext.packageName)
             applicationContext.sendBroadcast(intent)
         }
+    }
+
+    private fun logWorkResult(callId: String, generation: Long, updated: Boolean, status: SyncStatus?, reason: String?) {
+        val outcome = if (updated) "applied status=$status" else "skipped_stale_generation_or_state"
+        FileLogger.logLocal(applicationContext, "WORK_RESULT",
+            "call_id=$callId work_id=$id attempt=${runAttemptCount + 1} generation=$generation " +
+                "outcome=$outcome room_updated=$updated reason=${reason ?: "none"}")
     }
 
     private fun parseCallAtMillis(callAt: String?): Long? {
@@ -339,6 +469,8 @@ class UploadAudioWorker(
         const val KEY_IS_ANSWERED = "is_answered"
         const val KEY_CARE_TYPE = "care_type"
         const val KEY_CALL_ID = "call_id"
+        const val KEY_RESOLVED_AMBIGUITY = "resolved_ambiguity"
+        const val KEY_GENERATION = "upload_generation"
         const val KEY_OWNER_USER_ID = "owner_user_id"
 
         private const val TAG = "UploadAudioWorker"

@@ -75,7 +75,7 @@ private sealed interface HistoryEntry {
     val timestamp: Long
 
     data class Recording(val item: AudioItemState) : HistoryEntry {
-        override val id: String = item.recording.uri
+        override val id: String = item.recordId
         override val timestamp: Long = item.recording.modifiedAtMillis
     }
 

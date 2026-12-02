@@ -9,6 +9,8 @@ class TelesalesApplication : Application() {
         super.onCreate()
         ServiceLocator.init(this)
         DailyCallCleanupScheduler.schedule(this)
+        ServiceLocator.complianceNotifier.observeReviewQueue()
+        MissingRecordingWorker.observe(this)
 
         val userId = TokenManager.getInstance(this).getUserId()
         if (userId > 0) {

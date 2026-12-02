@@ -1,5 +1,6 @@
 package com.nhakhoaquangninh.telesales.call
 
+import com.nhakhoaquangninh.telesales.domain.model.RecordingMatchPolicy
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -15,7 +16,6 @@ sealed interface RecordingUriValidation {
 }
 
 object RecordingUriValidator {
-    private const val MAX_SIZE_BYTES = 50L * 1024L * 1024L
 
     fun validate(context: Context, uriValue: String?): RecordingUriValidation {
         if (uriValue.isNullOrBlank()) return RecordingUriValidation.Invalid("missing_uri")
@@ -41,13 +41,15 @@ object RecordingUriValidator {
                     if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) sizeBytes = cursor.getLong(sizeIndex)
                 }
             }
-            val mimeType = resolveAudioMimeType(rawMimeType, displayName)
+            val mimeType = RecordingMatchPolicy.resolveAudioMimeType(rawMimeType, displayName)
                 ?: return RecordingUriValidation.Invalid("invalid_mime_type")
             if (sizeBytes <= 0L) return RecordingUriValidation.Invalid("empty_recording")
-            if (sizeBytes > MAX_SIZE_BYTES) return RecordingUriValidation.Invalid("recording_too_large")
+            if (sizeBytes > com.nhakhoaquangninh.telesales.domain.model.RecordingMatchPolicy.MAX_RECORDING_BYTES) return RecordingUriValidation.Invalid("recording_too_large")
             resolver.openAssetFileDescriptor(uri, "r")?.use { } 
                 ?: return RecordingUriValidation.Invalid("recording_unreadable")
             RecordingUriValidation.Valid(displayName, mimeType, sizeBytes)
+        } catch (_: java.io.FileNotFoundException) {
+            RecordingUriValidation.Invalid("recording_missing")
         } catch (_: SecurityException) {
             RecordingUriValidation.Invalid("recording_permission_denied")
         } catch (_: RuntimeException) {
@@ -55,22 +57,5 @@ object RecordingUriValidator {
         }
     }
 
-    private fun resolveAudioMimeType(rawMimeType: String?, displayName: String): String? {
-        if (rawMimeType != null && rawMimeType.startsWith("audio/", ignoreCase = true)) {
-            return rawMimeType
-        }
-        val ext = displayName.substringAfterLast('.', "").lowercase()
-        return when (ext) {
-            "m4a" -> "audio/mp4"
-            "mp3" -> "audio/mpeg"
-            "amr" -> "audio/amr"
-            "3gp", "3gpp" -> "audio/3gpp"
-            "wav" -> "audio/wav"
-            "aac" -> "audio/aac"
-            "ogg" -> "audio/ogg"
-            "flac" -> "audio/flac"
-            "opus" -> "audio/opus"
-            else -> if (rawMimeType == "application/octet-stream" || rawMimeType == null) "audio/mp4" else null
-        }
-    }
+
 }

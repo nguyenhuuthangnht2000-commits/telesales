@@ -50,7 +50,16 @@ class OtpVerifyViewModel : BaseViewModel() {
             if (result is Resource.Success) {
                 clearInput()
                 withContext(Dispatchers.IO) {
-                    requeuePendingUploads(context.applicationContext)
+                    try {
+                        requeuePendingUploads(context.applicationContext)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: RuntimeException) {
+                        com.nhakhoaquangninh.telesales.core.FileLogger.logLocal(
+                            context.applicationContext, "UPLOAD_RECOVERY",
+                            "outcome=deferred trigger=otp error=${error.javaClass.simpleName}"
+                        )
+                    }
                 }
             }
             _uiState.value = result
@@ -95,7 +104,7 @@ class OtpVerifyViewModel : BaseViewModel() {
                     ownerUserId = record.ownerUserId,
                     startedAtMillis = record.startedAtMillis
                 )
-            scheduler.enqueue(CallMetadataMapper.applyOwnPhoneNumber(metadata, ownPhoneNumber))
+            scheduler.enqueue(CallMetadataMapper.applyOwnPhoneNumber(metadata, ownPhoneNumber), record.id)
         }
     }
 

@@ -207,4 +207,17 @@
     <string name="msg_recording_missing">Tệp ghi âm không tồn tại hoặc đã bị xóa trên thiết bị</string>
     <string name="msg_connection_failed">Không thể kết nối máy chủ</string>
     <string name="location_settings_failed">Không thể mở thiết lập vị trí. Vui lòng vào Cài đặt của thiết bị để cấp quyền hoặc bật Vị trí. Cuộc gọi vẫn được đồng bộ.</string>
+    <string name="review_calls">Chọn cuộc gọi để tìm lại ghi âm</string>
+    <string name="review_calls_count">Kiểm tra ghi âm (%1$d)</string>
+    <string name="review_choose_file">Chọn đúng bản ghi của cuộc gọi</string>
+    <string name="review_select_again">Cần chọn lại tệp ghi âm</string>
+    <string name="review_multiple_files">Có nhiều file phù hợp</string>
+    <string name="review_missing_file">Cần tìm lại ghi âm</string>
+    <string name="review_call_label">%1$s · %2$s · %3$s</string>
+    <string name="review_file_details">%1$s\nThư mục: %2$s\nSửa lúc %3$s · Thời lượng %4$s · Mã tệp %5$s</string>
+    <string name="review_phone_match">%1$s · Trùng số điện thoại</string>
+    <string name="notification_review_count">Có %1$d cuộc gọi cần kiểm tra ghi âm</string>
+    <string name="notification_review_open">Chạm để mở danh sách cuộc gọi cần kiểm tra.</string>
+    <string name="review_queue_empty">Hiện không có cuộc gọi cần kiểm tra.</string>
+    <string name="review_recording_too_large">File ghi âm vượt giới hạn 50 MiB</string>
 </resources>

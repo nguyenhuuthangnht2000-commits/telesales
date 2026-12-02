@@ -1,5 +1,12 @@
 # 📌 TÓM TẮT CẬP NHẬT TÍNH NĂNG VÀ KIẾN TRÚC DỰ ÁN (PROJECT UPDATE SUMMARY)
 
+## 02/12/2026 — Release 2.3 (versionCode 17)
+- Tìm ghi âm theo thời điểm bắt đầu và kết thúc cuộc gọi, kiểm tra lại trước upload và chặn tự ghép khi file cạnh tranh hoặc đã thuộc cuộc gọi khác.
+- Bổ sung danh sách chọn lại ghi âm. Giữ lựa chọn thủ công khi thử lại cùng URI và yêu cầu xác nhận trước khi thay file.
+- Quét MediaStore theo lô, gộp sự kiện thay đổi và khôi phục upload khi file xuất hiện hoặc tác vụ WorkManager bị mất. Backend phụ trách chống gửi trùng.
+- Nâng Room lên schema 7, bảo vệ bản ghi chờ khôi phục khi dọn lịch sử và thêm log chẩn đoán cho các quyết định ghép file, khôi phục và upload.
+- Unit test domain và hai flavor đã đạt trước khi nâng version. Không kiểm thử trên máy ảo theo yêu cầu.
+
 ## 27/10/2026 — Ghép đúng SIM thực hiện cuộc gọi trên máy 2 SIM theo CallLog, chạy Unit Test và build Release 2.1.4
 - Bổ sung đọc `CallLog.Calls.PHONE_ACCOUNT_ID` và `CallLog.Calls.VIA_NUMBER` trong `CallLogDataSource` (`findClosest`, `recoverFromTime`, và hàm mới `findCallAccount` có cơ chế fallback về `BASE_PROJECTION` nếu ContentProvider không hỗ trợ cột mở rộng) cùng `CallLogEntry`; truyền vào `OwnPhoneNumberResolver.resolve` và `OwnPhoneNumberResolver.logDiagnostics` từ `CallEventCoordinator`, `UploadAudioWorker` và `OtpVerifyViewModel.requeuePendingUploads`.
 - Trên máy nhiều SIM (Dual-SIM), `OwnPhoneNumberResolver` ánh xạ thêm `TelecomManager.callCapablePhoneAccounts` sang `subscriptionId` qua `TelephonyManager.getSubscriptionId(PhoneAccountHandle)` (hỗ trợ Android 10+ khi `SubscriptionInfo.getIccId()` bị ẩn), đối chiếu `phoneAccountId` của cuộc gọi với `subscriptionId`, `accountHandleIds` và `iccId` (kể cả hậu tố `F` hoặc token phân cách `/`, `:`, `;`) để lấy đúng số của SIM vừa thực hiện cuộc gọi (`observed_source=call_sim`). Nếu SIM khớp không lưu số trên thẻ nhưng `CallLog.Calls.VIA_NUMBER` có số hợp lệ thì dùng `viaNumber` (`observed_source=call_via_number`). Khi thiết bị nhiều SIM không cung cấp `phoneAccountId`, ưu tiên SIM có số khác với số tài khoản cá nhân của nhân viên (`observed_source=non_account_sim`) trước khi lấy SIM đầu tiên (`sim`) hoặc fallback số tài khoản (`account_fallback`).

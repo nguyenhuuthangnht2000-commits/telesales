@@ -1,5 +1,15 @@
 package com.nhakhoaquangninh.telesales.call
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import com.nhakhoaquangninh.telesales.core.FileLogger
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -113,20 +123,76 @@ class ComplianceNotifier(context: Context) {
         notifyHistoryChanged()
     }
 
-    fun notifyNeedsReview() {
+    private fun reviewPermission(): String = when {
+        Build.VERSION.SDK_INT >= 33 && appContext.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED -> "permission_denied"
+        notificationManager?.areNotificationsEnabled() != true -> "notifications_disabled"
+        notificationManager?.getNotificationChannel(SERVICE_CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE ->
+            "channel_blocked"
+        else -> "enabled"
+    }
+
+    private val reviewNotificationsEnabled = MutableStateFlow(reviewPermission())
+
+    fun refreshReviewPermission() {
+        reviewNotificationsEnabled.value = reviewPermission()
+    }
+
+    fun observeReviewQueue() {
+        val owners = com.nhakhoaquangninh.telesales.data.local.TokenManager.getInstance(appContext).ownerChanges
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            val dao = com.nhakhoaquangninh.telesales.data.local.room.TelesalesDatabase.getDatabase(appContext).callRecordDao()
+            owners.collectLatest { owner ->
+                if (owner <= 0) {
+                    notificationManager?.cancel(NEEDS_REVIEW_NOTIFICATION_ID)
+                    reviewLog(0, "cancel_requested", "no_owner")
+                } else {
+                    dao.observeReviewCount(owner).combine(reviewNotificationsEnabled) { count, permission ->
+                        count to permission
+                    }.distinctUntilChanged().collect { (count, permission) ->
+                        if (owner == owners.value) updateReviewNotification(count, permission)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun reviewLog(count: Int, action: String, reason: String) {
+        FileLogger.logLocal(appContext, "REVIEW_NOTIFICATION", "count=$count action=$action reason=$reason")
+    }
+
+    private fun updateReviewNotification(count: Int, permission: String) {
+        if (count == 0) {
+            notificationManager?.cancel(NEEDS_REVIEW_NOTIFICATION_ID)
+            reviewLog(count, "cancel_requested", "queue_empty")
+            return
+        }
+        if (permission != "enabled") {
+            notificationManager?.cancel(NEEDS_REVIEW_NOTIFICATION_ID)
+            reviewLog(count, "suppressed", permission)
+            return
+        }
         ensureServiceChannel()
-        notificationManager?.notify(
-            NEEDS_REVIEW_NOTIFICATION_ID,
-            NotificationCompat.Builder(appContext, SERVICE_CHANNEL_ID)
+        val intent = Intent(appContext, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_REVIEW_RECORDINGS
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val pending = PendingIntent.getActivity(appContext, NEEDS_REVIEW_NOTIFICATION_ID, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notification = NotificationCompat.Builder(appContext, SERVICE_CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(appContext.getString(R.string.notification_review_title))
-                .setContentText(appContext.getString(R.string.notification_review_content))
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setContentTitle(appContext.getString(R.string.notification_review_count, count))
+                .setContentText(appContext.getString(R.string.notification_review_open))
+                .setContentIntent(pending)
+                .setOnlyAlertOnce(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                .setAutoCancel(true)
                 .build()
-        )
-        notifyHistoryChanged()
+        try {
+            notificationManager?.notify(NEEDS_REVIEW_NOTIFICATION_ID, notification)
+            reviewLog(count, "post_requested", "queue_nonempty")
+        } catch (_: SecurityException) {
+            reviewLog(count, "suppressed", "permission_denied")
+        }
     }
 
     fun notifyMissingRecording() {
