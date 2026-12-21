@@ -45,13 +45,15 @@ class FailedCallEventManager private constructor(context: Context) {
     }
 
     @Synchronized
-    fun getAll(): List<FailedCallEvent> {
-        return dao.getAll().map { it.toEvent() }
+    fun getByOwner(ownerUserId: Int): List<FailedCallEvent> {
+        if (ownerUserId <= 0) return emptyList()
+        return dao.getByOwner(ownerUserId).map { it.toEvent() }
     }
 
     @Synchronized
-    fun remove(id: String) {
-        dao.delete(id)
+    fun remove(id: String, ownerUserId: Int) {
+        if (ownerUserId <= 0) return
+        dao.deleteForOwner(id, ownerUserId)
     }
 
     private fun FailedCallEvent.toEntity() =

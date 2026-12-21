@@ -57,14 +57,18 @@ android {
         applicationId = "com.nhakhoaquangninh.telesales"
         minSdk = 28
         targetSdk = 36
-        versionCode = 17
-        versionName = "2.3"
+        versionCode = 18
+        versionName = "2.4"
     }
 
     flavorDimensions += "branch"
     productFlavors {
         create("quocTe") {
             dimension = "branch"
+        }
+        create("tpHcm") {
+            dimension = "branch"
+            applicationIdSuffix = ".tphcm"
         }
         create("quangNinh") {
             dimension = "branch"

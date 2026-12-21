@@ -34,6 +34,10 @@ android {
             dimension = "branch"
             buildConfigField("String", "BASE_URL", "\"https://quanly.thanhtoannoibo.com/api/mobile/\"")
         }
+        create("tpHcm") {
+            dimension = "branch"
+            buildConfigField("String", "BASE_URL", "\"https://quanlytphcm.thanhtoannoibo.com/api/mobile/\"")
+        }
         create("quangNinh") {
             dimension = "branch"
             buildConfigField("String", "BASE_URL", "\"https://quanly.nhakhoaquangninh.vn/api/mobile/\"")

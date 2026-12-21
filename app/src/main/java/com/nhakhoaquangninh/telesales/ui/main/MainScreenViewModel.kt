@@ -171,7 +171,7 @@ class MainScreenViewModel : BaseViewModel() {
                     AudioItemState(recording, SyncStatus.entries.find { it.name == row.status } ?: SyncStatus.PENDING, metadata, row.id)
                 }
             }
-            Triple(states, FailedCallEventManager.getInstance(appContext).getAll(),
+            Triple(states, FailedCallEventManager.getInstance(appContext).getByOwner(currentUserId),
                 if (changed) dao.getByOwner(currentUserId) else userRecords)
         }
         _audioFiles.value = result.first
@@ -183,9 +183,10 @@ class MainScreenViewModel : BaseViewModel() {
         val appContext = context.applicationContext
         launchSafe(onError = { Log.e(TAG, "Không thể xóa lịch sử cuộc gọi") }) {
             _failedCallEvents.value = withContext(Dispatchers.IO) {
+                val currentUserId = TokenManager.getInstance(appContext).getUserId()
                 FailedCallEventManager.getInstance(appContext).run {
-                    remove(eventId)
-                    getAll()
+                    remove(eventId, currentUserId)
+                    getByOwner(currentUserId)
                 }
             }
         }

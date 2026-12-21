@@ -1,5 +1,12 @@
 # 📌 TÓM TẮT CẬP NHẬT TÍNH NĂNG VÀ KIẾN TRÚC DỰ ÁN (PROJECT UPDATE SUMMARY)
 
+## 21/12/2026 — Release 2.4 (versionCode 18)
+- Tab Lịch sử chỉ đọc và xóa `failed_calls` của nhân viên đang đăng nhập; trước đó người đăng nhập sau trên cùng máy có thể thấy số khách của người trước.
+- Bỏ `getAll()` không lọc khỏi `FailedCallDao` và `FailedCallEventManager`. Không đổi schema Room.
+- Thêm flavor `tpHcm` (`NK_TPHCM`, application ID `com.nhakhoaquangninh.telesales.tphcm`, base URL `https://quanlytphcm.thanhtoannoibo.com/api/mobile/`).
+- Kotlin release của Quốc Tế và Quảng Ninh đã biên dịch thành công. `tpHcm` chưa build được: `app/google-services.json` chưa có client cho package `.tphcm`.
+- Chưa chạy unit test hoặc thử trên thiết bị.
+
 ## 02/12/2026 — Release 2.3 (versionCode 17)
 - Tìm ghi âm theo thời điểm bắt đầu và kết thúc cuộc gọi, kiểm tra lại trước upload và chặn tự ghép khi file cạnh tranh hoặc đã thuộc cuộc gọi khác.
 - Bổ sung danh sách chọn lại ghi âm. Giữ lựa chọn thủ công khi thử lại cùng URI và yêu cầu xác nhận trước khi thay file.

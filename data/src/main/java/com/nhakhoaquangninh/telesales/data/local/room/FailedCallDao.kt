@@ -7,14 +7,14 @@ import androidx.room.Query
 
 @Dao
 interface FailedCallDao {
-    @Query("SELECT * FROM failed_calls ORDER BY callAtMillis DESC")
-    fun getAll(): List<FailedCallEntity>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(event: FailedCallEntity)
 
     @Query("DELETE FROM failed_calls WHERE id = :id")
     fun delete(id: String)
+
+    @Query("DELETE FROM failed_calls WHERE id = :id AND ownerUserId = :ownerUserId")
+    fun deleteForOwner(id: String, ownerUserId: Int)
 
     @Query("SELECT * FROM failed_calls WHERE ownerUserId = :ownerUserId ORDER BY callAtMillis DESC")
     fun getByOwner(ownerUserId: Int): List<FailedCallEntity>
