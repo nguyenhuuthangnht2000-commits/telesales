@@ -1,8 +1,11 @@
 # Build APK theo chi nhánh
 
 Ba bản dùng chung API key `TELESALES_API_KEY` và cấu hình ký release hiện tại.
-Quốc Tế và Quảng Ninh dùng chung application ID `com.nhakhoaquangninh.telesales`;
-TP.HCM dùng `com.nhakhoaquangninh.telesales.tphcm` nên cài song song được.
+Mỗi bản có application ID riêng nên cài song song được trên một máy:
+
+- Quốc Tế: `com.nhakhoaquangninh.telesales`
+- Quảng Ninh: `com.nhakhoaquangninh.telesales.quangninh` (từ bản 2.4)
+- TP.HCM: `com.nhakhoaquangninh.telesales.tphcm`
 
 | Chi nhánh | Variant release | Base URL |
 | --- | --- | --- |
@@ -58,15 +61,17 @@ của cả hai chi nhánh.
 
 ## Cài đặt và chuyển chi nhánh
 
-- Quốc Tế và Quảng Ninh có cùng application ID nên không cài đồng thời. Để cài đè, APK phải
-  được ký cùng chứng chỉ và đáp ứng quy tắc versionCode của Android.
-- Cập nhật cùng chi nhánh giữ nguyên dữ liệu ứng dụng.
-- Khi chuyển sang chi nhánh khác, cài đè vẫn giữ token, lịch sử và hàng đợi
-  WorkManager cũ. Ứng dụng chưa tự động tách dữ liệu theo chi nhánh.
-- Trước khi chuyển, đồng bộ hết dữ liệu lên server chi nhánh cũ, lưu lại dữ liệu
-  cần giữ, rồi xóa dữ liệu ứng dụng trong Cài đặt Android trước khi cài/mở bản mới
-  và đăng nhập lại. Xóa dữ liệu sẽ xóa phiên đăng nhập, cache và hàng đợi cục bộ;
-  không thực hiện khi còn bản ghi chưa đồng bộ cần giữ.
+- Ba bản cài đồng thời được, dữ liệu và phiên đăng nhập tách riêng. Mỗi app đều
+  theo dõi mọi cuộc gọi trên máy, nên chỉ bật giám sát ở một app tại một thời điểm;
+  nếu không, cùng một cuộc gọi có thể được gửi lên server của nhiều chi nhánh.
+- Cập nhật cùng chi nhánh giữ nguyên dữ liệu ứng dụng, với điều kiện APK cùng
+  application ID, cùng chứng chỉ và đáp ứng quy tắc versionCode của Android.
+- Máy đang dùng bản Quảng Ninh cũ hơn 2.4 không cập nhật đè được vì application ID
+  đã đổi. Đồng bộ hết dữ liệu, gỡ app cũ, cài bản mới, rồi đăng nhập và cấp quyền lại.
+  Gỡ app sẽ xóa phiên đăng nhập, cache và hàng đợi cục bộ; không thực hiện khi còn
+  bản ghi chưa đồng bộ cần giữ.
+- Không cài bản Quốc Tế lên máy còn app Quảng Ninh cũ: hai bản này trùng application
+  ID nên Quốc Tế sẽ cài đè và giữ lại phiên, dữ liệu của Quảng Ninh.
 
 ## Trạng thái xác minh
 
