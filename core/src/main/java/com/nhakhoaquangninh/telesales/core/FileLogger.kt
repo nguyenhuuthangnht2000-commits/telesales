@@ -3,7 +3,6 @@ package com.nhakhoaquangninh.telesales.core
 import android.content.Context
 import android.os.Environment
 import android.util.Log
-import com.google.firebase.crashlytics.FirebaseCrashlytics
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -11,10 +10,8 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * Tiện ích ghi log chẩn đoán sự cố hỗ trợ cơ chế Ghi Log Kép (Dual Logging):
- * 1. Lưu trữ cục bộ trong thư mục Documents của ứng dụng (offline):
- *    Android/data/com.nhakhoaquangninh.telesales/files/Documents/telesales_upload_error_log.txt
- * 2. Đẩy log và Non-Fatal Exceptions lên Firebase Crashlytics để theo dõi từ xa (realtime).
+ * Tiện ích ghi log chẩn đoán sự cố vào thư mục Documents của ứng dụng:
+ * Android/data/<applicationId>/files/Documents/telesales_upload_error_log.txt
  */
 object FileLogger {
     val diagnosticSessionId: String = java.util.UUID.randomUUID().toString()
@@ -105,60 +102,14 @@ object FileLogger {
     }
 
     /**
-     * Gắn User ID của nhân viên vào Crashlytics để lọc lỗi theo từng nhân viên trên Firebase Console.
-     */
-    fun setUserId(userId: String) {
-        try {
-            FirebaseCrashlytics.getInstance().setUserId(userId)
-            Log.d(TAG, "Đã gán Crashlytics User ID: $userId")
-        } catch (e: Exception) {
-            Log.w(TAG, "Không thể gán Crashlytics User ID: ${e.message}")
-        }
-    }
-
-    /**
-     * Gán thông tin ngữ cảnh (Custom Key) lên Crashlytics (ví dụ: phone_number, duration, http_code).
-     */
-    fun setCustomKey(key: String, value: String) {
-        try {
-            FirebaseCrashlytics.getInstance().setCustomKey(key, value)
-        } catch (e: Exception) {
-            Log.w(TAG, "Không thể gán Crashlytics Custom Key ($key): ${e.message}")
-        }
-    }
-
-    fun setCustomKey(key: String, value: Int) {
-        try {
-            FirebaseCrashlytics.getInstance().setCustomKey(key, value)
-        } catch (e: Exception) {
-            Log.w(TAG, "Không thể gán Crashlytics Custom Key ($key): ${e.message}")
-        }
-    }
-
-    fun setCustomKey(key: String, value: Boolean) {
-        try {
-            FirebaseCrashlytics.getInstance().setCustomKey(key, value)
-        } catch (e: Exception) {
-            Log.w(TAG, "Không thể gán Crashlytics Custom Key ($key): ${e.message}")
-        }
-    }
-
-    /**
-     * Ghi log thông thường vào file cục bộ và Crashlytics timeline.
+     * Ghi log thông thường vào file cục bộ.
      */
     @Synchronized
     fun log(context: Context, tag: String, message: String) {
         appendLocalEntry(context.applicationContext, tag, message, System.currentTimeMillis())
-
-        // 2. Gửi log lên Firebase Crashlytics timeline
-        try {
-            FirebaseCrashlytics.getInstance().log("[$tag] ${redactPhoneTokens(message)}")
-        } catch (e: Exception) {
-            Log.w(TAG, "Không thể gửi log lên Crashlytics: ${e.message}")
-        }
     }
 
-    /** Ghi Logcat và file hiện có, không gửi nội dung lên Crashlytics. */
+    /** Ghi Logcat và file cục bộ trên luồng nền. */
     fun logLocal(context: Context, tag: String, message: String) {
         val appContext = context.applicationContext
         val timestampMillis = System.currentTimeMillis()
@@ -177,7 +128,6 @@ object FileLogger {
         // Also redact phone tokens inside Kotlin data-class dumps and recording filenames.
         val redacted = redactPhoneTokens(message)
         val entry = "[$timestamp] [$tag] schema=2 session=$diagnosticSessionId $redacted\n----------------------------------------\n"
-        // 1. Ghi vào file cục bộ
         try {
             val dir =
                 context.applicationContext.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
@@ -202,25 +152,16 @@ object FileLogger {
     }
 
     /**
-     * Ghi nhận Exception vào file cục bộ và bắn Non-Fatal Exception lên Firebase Crashlytics.
+     * Ghi nhận Exception kèm stack trace vào file cục bộ.
      */
     @Synchronized
     fun logException(context: Context, tag: String, message: String, throwable: Throwable) {
         val stackTrace = Log.getStackTraceString(throwable)
         log(context, tag, "$message\nStackTrace:\n$stackTrace")
-
-        try {
-            val crashlytics = FirebaseCrashlytics.getInstance()
-            crashlytics.setCustomKey("last_error_tag", tag)
-            crashlytics.setCustomKey("last_error_msg", redactPhoneTokens(message))
-            crashlytics.recordException(throwable)
-        } catch (e: Exception) {
-            Log.w(TAG, "Không thể gửi exception lên Crashlytics: ${e.message}")
-        }
     }
 
     /**
-     * Ghi nhận lỗi phi ngoại lệ (Non-Fatal issue như HTTP 401, 500, lỗi Metadata, lỗi File) lên Crashlytics.
+     * Ghi nhận lỗi phi ngoại lệ (Non-Fatal issue như HTTP 401, 500, lỗi Metadata, lỗi File) vào file cục bộ.
      */
     @Synchronized
     fun logNonFatalError(
@@ -229,31 +170,7 @@ object FileLogger {
         message: String,
         customKeys: Map<String, Any?> = emptyMap()
     ) {
-        log(context, tag, message)
-
-        try {
-            val crashlytics = FirebaseCrashlytics.getInstance()
-            crashlytics.setCustomKey("error_tag", tag)
-            crashlytics.setCustomKey("error_message", redactPhoneTokens(message))
-            customKeys.forEach { (k, v) ->
-                when (v) {
-                    is String -> crashlytics.setCustomKey(k, redactPhoneTokens(v))
-                    is Int -> crashlytics.setCustomKey(k, v)
-                    is Long -> crashlytics.setCustomKey(k, v)
-                    is Float -> crashlytics.setCustomKey(k, v)
-                    is Double -> crashlytics.setCustomKey(k, v)
-                    is Boolean -> crashlytics.setCustomKey(k, v)
-                    else -> if (v != null) crashlytics.setCustomKey(k, v.toString())
-                }
-            }
-            crashlytics.recordException(TelesalesNonFatalException("[$tag] ${redactPhoneTokens(message)}"))
-        } catch (e: Exception) {
-            Log.w(TAG, "Không thể ghi nhận Non-Fatal error lên Crashlytics: ${e.message}")
-        }
+        val details = customKeys.entries.joinToString(" ") { (key, value) -> "$key=$value" }
+        log(context, tag, if (details.isEmpty()) message else "$message $details")
     }
 }
-
-/**
- * Lớp Exception tùy biến đại diện cho các lỗi Non-Fatal (Lỗi mạng, Server từ chối, File rỗng...).
- */
-class TelesalesNonFatalException(message: String) : Exception(message)

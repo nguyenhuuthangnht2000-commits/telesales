@@ -1,11 +1,13 @@
 # Build APK theo chi nhánh
 
-Hai bản dùng chung application ID `com.nhakhoaquangninh.telesales`, API key
-`TELESALES_API_KEY` và cấu hình ký release hiện tại.
+Ba bản dùng chung API key `TELESALES_API_KEY` và cấu hình ký release hiện tại.
+Quốc Tế và Quảng Ninh dùng chung application ID `com.nhakhoaquangninh.telesales`;
+TP.HCM dùng `com.nhakhoaquangninh.telesales.tphcm` nên cài song song được.
 
 | Chi nhánh | Variant release | Base URL |
 | --- | --- | --- |
 | Quốc Tế (hiện tại) | `quocTeRelease` | `https://quanly.thanhtoannoibo.com/api/mobile/` |
+| TP.HCM | `tpHcmRelease` | `https://quanlytphcm.thanhtoannoibo.com/api/mobile/` |
 | Quảng Ninh | `quangNinhRelease` | `https://quanly.nhakhoaquangninh.vn/api/mobile/` |
 
 Flavors được khai báo đồng bộ trong `app/build.gradle.kts` và
@@ -38,12 +40,16 @@ Chạy từ thư mục gốc dự án, khi đã có API key và cấu hình ký 
 
 # Chi nhánh Quảng Ninh
 .\gradlew.bat :app:assembleQuangNinhRelease
+
+# Chi nhánh TP.HCM
+.\gradlew.bat :app:assembleTpHcmRelease
 ```
 
 Thư mục output tương ứng:
 
 - `app/build/outputs/apk/quocTe/release/`
 - `app/build/outputs/apk/quangNinh/release/`
+- `app/build/outputs/apk/tpHcm/release/`
 
 Tiền tố tên APK là `NK_Telesales`; flavor và build type phân biệt hai bản.
 Lệnh `:app:assembleRelease` sẽ build tất cả flavors release; dùng lệnh cụ thể
@@ -52,7 +58,7 @@ của cả hai chi nhánh.
 
 ## Cài đặt và chuyển chi nhánh
 
-- Hai bản có cùng application ID nên không cài đồng thời. Để cài đè, APK phải
+- Quốc Tế và Quảng Ninh có cùng application ID nên không cài đồng thời. Để cài đè, APK phải
   được ký cùng chứng chỉ và đáp ứng quy tắc versionCode của Android.
 - Cập nhật cùng chi nhánh giữ nguyên dữ liệu ứng dụng.
 - Khi chuyển sang chi nhánh khác, cài đè vẫn giữ token, lịch sử và hàng đợi

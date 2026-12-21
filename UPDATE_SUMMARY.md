@@ -4,7 +4,8 @@
 - Tab Lịch sử chỉ đọc và xóa `failed_calls` của nhân viên đang đăng nhập; trước đó người đăng nhập sau trên cùng máy có thể thấy số khách của người trước.
 - Bỏ `getAll()` không lọc khỏi `FailedCallDao` và `FailedCallEventManager`. Không đổi schema Room.
 - Thêm flavor `tpHcm` (`NK_TPHCM`, application ID `com.nhakhoaquangninh.telesales.tphcm`, base URL `https://quanlytphcm.thanhtoannoibo.com/api/mobile/`).
-- Kotlin release của Quốc Tế và Quảng Ninh đã biên dịch thành công. `tpHcm` chưa build được: `app/google-services.json` chưa có client cho package `.tphcm`.
+- Gỡ Firebase (Crashlytics, Analytics, plugin Google Services và `google-services.json`). `FileLogger` chỉ còn ghi log trên máy; không còn báo lỗi hoặc crash từ xa. Thông tin kèm theo lỗi non-fatal nay được ghi vào file log.
+- Build thành công cả 3 APK release (`lintVital` đạt), đã xác minh version, chữ ký và base URL. Giữ `mapping.txt` của từng bản để giải mã stack trace.
 - Chưa chạy unit test hoặc thử trên thiết bị.
 
 ## 02/12/2026 — Release 2.3 (versionCode 17)

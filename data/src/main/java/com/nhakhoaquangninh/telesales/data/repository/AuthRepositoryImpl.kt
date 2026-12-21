@@ -1,6 +1,5 @@
 package com.nhakhoaquangninh.telesales.data.repository
 
-import com.nhakhoaquangninh.telesales.core.FileLogger
 import com.nhakhoaquangninh.telesales.data.local.TokenManager
 import com.nhakhoaquangninh.telesales.data.remote.ApiService
 import com.nhakhoaquangninh.telesales.data.remote.RetrofitClient
@@ -80,7 +79,6 @@ class AuthRepositoryImpl(
                 if (session.careTypeOptions.isNotEmpty() && tokenManager.getSelectedCareTypeValue() == null) {
                     tokenManager.saveSelectedCareTypeValue(session.careTypeOptions.first().value)
                 }
-                FileLogger.setUserId(userId.toString())
                 Resource.Success(data = session, message = baseResp.message)
             } else {
                 Resource.Error(
@@ -191,7 +189,6 @@ class AuthRepositoryImpl(
     override fun isLoggedIn(): Boolean = tokenManager.isLoggedIn()
 
     override fun clearSession() {
-        FileLogger.setUserId("")
         tokenManager.clearSession()
     }
 }

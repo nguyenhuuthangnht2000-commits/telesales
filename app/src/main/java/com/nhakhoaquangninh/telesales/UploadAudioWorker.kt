@@ -116,12 +116,6 @@ class UploadAudioWorker(
                 phoneAccountId = matchedCallLog?.phoneAccountId,
                 viaNumber = matchedCallLog?.viaNumber
             )
-            FileLogger.setCustomKey("call_phone_from", FileLogger.maskPhone(metadata.phoneNumberFrom))
-            FileLogger.setCustomKey("call_phone_to", FileLogger.maskPhone(metadata.phoneNumberTo))
-            FileLogger.setCustomKey("call_type", metadata.callType.wireValue)
-            FileLogger.setCustomKey("call_duration", metadata.durationSeconds)
-            FileLogger.setCustomKey("call_is_answered", metadata.isAnswered)
-            FileLogger.setCustomKey("call_care_type", metadata.careType ?: -1)
 
             if (!CallMetadataMapper.hasOwnPhoneNumber(metadata)) {
                 terminalStatus = SyncStatus.PENDING

@@ -119,5 +119,5 @@ Cập nhật này thay thế mô tả ẩn giá trị tọa độ trong Logcat �
 `telesales_upload_error_log.txt` hiện có. Mở hoặc chia sẻ file log trong app để
 xem trạng thái thu thập, mã đối chiếu cuộc gọi và `latitude`/`longitude` thực tế
 của payload trên cả Debug/Release. Không có tọa độ hợp lệ thì giá trị là `null`.
-Các dòng này được ghi nền, không gửi sang Crashlytics; không tự bổ sung dữ liệu
+Các dòng này được ghi nền, chỉ lưu trên máy; không tự bổ sung dữ liệu
 cho các log cũ. Cần cài bản build mới và phát sinh cuộc gọi mới để thấy thay đổi.
