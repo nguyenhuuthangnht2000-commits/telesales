@@ -7,6 +7,7 @@
 - Gỡ Firebase (Crashlytics, Analytics, plugin Google Services và `google-services.json`). `FileLogger` chỉ còn ghi log trên máy; không còn báo lỗi hoặc crash từ xa. Thông tin kèm theo lỗi non-fatal nay được ghi vào file log.
 - Đổi tên hiển thị của bản Quảng Ninh từ `NK_QuocTe` thành `NK_QuangNinh`.
 - Đổi application ID bản Quảng Ninh thành `com.nhakhoaquangninh.telesales.quangninh` để cài song song cả 3 bản. Máy dùng bản Quảng Ninh cũ phải đồng bộ hết, gỡ app cũ rồi cài mới; không cập nhật đè được.
+- Sửa lỗi tắt giám sát bằng OTP rồi bật lại thì app không ghi nhận cuộc gọi: nút bật nay lưu lại trạng thái giám sát, và mở app chỉ khởi động service khi giám sát đang bật.
 - Build thành công cả 3 APK release (`lintVital` đạt), đã xác minh version, chữ ký và base URL. Giữ `mapping.txt` của từng bản để giải mã stack trace.
 - Chưa chạy unit test hoặc thử trên thiết bị.
 

@@ -330,7 +330,9 @@ fun MainScreen(
     }
 
     LaunchedEffect(Unit) {
-        TelesalesForegroundService.startService(context)
+        if (TokenManager.getInstance(context).isMonitoringEnabled()) {
+            TelesalesForegroundService.startService(context)
+        }
         viewModel.loadFiles(context)
     }
 
@@ -541,6 +543,8 @@ fun MainScreen(
                                 },
                                 onToggleService = { enable ->
                                     if (enable) {
+                                        // CallStateReceiver bỏ qua cuộc gọi khi cờ này tắt, kể cả lúc service đang chạy.
+                                        TokenManager.getInstance(context).setMonitoringEnabled(true)
                                         val intent = Intent(context, TelesalesForegroundService::class.java)
                                         ContextCompat.startForegroundService(context, intent)
                                         Toast.makeText(context, resources.getString(R.string.home_service_start_success), Toast.LENGTH_SHORT).show()
